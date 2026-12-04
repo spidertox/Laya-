@@ -1,0 +1,6 @@
+# Every change is reviewed by the maintainer. Add owners per area as the team grows.
+*                         @spidertox
+
+# Release and CI changes
+/.github/                 @spidertox
+/version.properties       @spidertox

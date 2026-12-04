@@ -1,0 +1,10 @@
+/**
+ * Laya Project (C) 2026
+ * Licensed under GPL-3.0 | See git history for contributors
+ */
+
+package com.laya.music.constants
+
+enum class HistorySource {
+    LOCAL, REMOTE
+}
