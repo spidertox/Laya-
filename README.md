@@ -108,7 +108,7 @@ AI agents should also follow the [Agent Contribution Guide](AGENT_CONTRIBUTION_G
 
 Laya is an independent open-source project and is not affiliated with, endorsed by, or connected to YouTube, Google, Spotify, or their affiliates. Some features use unofficial third-party interfaces that may change or stop working. Users are responsible for following applicable laws and service terms.
 
-Laya is licensed under the GNU General Public License v3.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for license and upstream attribution details (including [Convx](https://github.com/cosmictaserdev-creator/Convx)).
+Laya is licensed under the GNU General Public License v3.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for license and upstream attribution details (0).
 
 ---
 
