@@ -22,6 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
           submodules: recursive
 
       - name: Set up JDK 21
@@ -58,14 +59,18 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
-            mkdir -p app/keystore
-            echo "$KEYSTORE_BASE64" | base64 -d > app/keystore/release.keystore
-          else
-            echo "::warning::Release signing secrets not configured; skipping release.keystore creation (APK will be unsigned)."
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Release signing secrets (KEYSTORE, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) are required for stable release builds."
+            exit 1
+          fi
+          mkdir -p app/keystore
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > app/keystore/release.keystore
+          if [ ! -s app/keystore/release.keystore ]; then
+            echo "::error::Decoded app/keystore/release.keystore is empty."
+            exit 1
           fi
 
-      - name: Build Universal GMS Release APK
+      - name: Build Universal & Arm32 GMS Release APKs
         env:
           LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
           LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
@@ -73,13 +78,34 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          ./gradlew assembleUniversalGmsRelease --no-configuration-cache --console=plain --warning-mode summary -x lint
+          ./gradlew assembleUniversalGmsRelease assembleArm32GmsRelease --no-configuration-cache --console=plain --warning-mode summary -x lint
 
-      - name: Upload APK to Release
+      - name: Publish Stable Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          APK_PATH=$(find app/build/outputs/apk -name '*.apk' | head -n 1)
-          mv "$APK_PATH" "laya-${TAG}.apk"
-          gh release upload "$TAG" "laya-${TAG}.apk" --repo "${{ github.repository }}" --clobber
+          TITLE="Laya ${TAG#v}"
+          APK=$(find app/build/outputs/apk/universalGms/release -name '*.apk' | head -n 1)
+          APK32=$(find app/build/outputs/apk/arm32Gms/release -name '*.apk' | head -n 1)
+          if [ -z "$APK" ] || [ -z "$APK32" ]; then
+            echo "::error::Built release APK not found (universal='$APK', arm32='$APK32')."
+            exit 1
+          fi
+          cp "$APK" "laya-${TAG}.apk"
+          cp "$APK32" "laya-arm32-${TAG}.apk"
+          NOTES=".github/release-notes/${TAG}.md"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            if [ -f "$NOTES" ]; then
+              gh release edit "$TAG" --repo "${{ github.repository }}" --title "$TITLE" --notes-file "$NOTES" --prerelease=false --latest
+            else
+              gh release edit "$TAG" --repo "${{ github.repository }}" --title "$TITLE" --prerelease=false --latest
+            fi
+            gh release upload "$TAG" "laya-${TAG}.apk" "laya-arm32-${TAG}.apk" --repo "${{ github.repository }}" --clobber
+          else
+            if [ -f "$NOTES" ]; then
+              gh release create "$TAG" "laya-${TAG}.apk" "laya-arm32-${TAG}.apk" --repo "${{ github.repository }}" --title "$TITLE" --notes-file "$NOTES" --latest
+            else
+              gh release create "$TAG" "laya-${TAG}.apk" "laya-arm32-${TAG}.apk" --repo "${{ github.repository }}" --title "$TITLE" --generate-notes --latest
+            fi
+          fi
