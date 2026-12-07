@@ -69,6 +69,7 @@ jobs:
             echo "::error::Decoded app/keystore/release.keystore is empty."
             exit 1
           fi
+          keytool -list -keystore app/keystore/release.keystore -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS" >/dev/null
 
       - name: Build Universal & Arm32 GMS Release APKs
         env:
