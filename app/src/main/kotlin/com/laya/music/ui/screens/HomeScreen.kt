@@ -266,6 +266,7 @@ sealed class HomeSection(val id: String, val baseWeight: Int) {
     /** The "star of the day" card. Always first, never shuffled. */
     data object Hero : HomeSection("hero", 110)
     data object SpeedDial : HomeSection("speed_dial", 100)
+    data object MoodPicks : HomeSection("mood_picks", 95)
     data object QuickPicks : HomeSection("quick_picks", 90)
     data object DailyDiscover : HomeSection("daily_discover", 80)
     data object ListenAgain : HomeSection("keep_listening", 50)
@@ -449,6 +450,8 @@ fun HomeScreen(
         // Rebuild section order only when its available sections change.
         quickPicks.isNullOrEmpty(),
         homeState.speedDialItems.isEmpty(),
+        homeState.moodSuggestions?.let { it.hasSongs || it.isRefreshing } == true,
+        homeState.isMoodRefreshing,
         communityPlaylists.isNullOrEmpty(),
         dailyDiscover.isNullOrEmpty(),
         homeState.listenAgain?.items.isNullOrEmpty(),
@@ -471,6 +474,12 @@ fun HomeScreen(
         database,
         remember(forgottenFavorites) { forgottenFavorites.orEmpty().map { it.id } },
     )
+    val moodSongsMap = rememberSongsById(
+        database,
+        remember(homeState.moodSuggestions?.offlineSongs) {
+            homeState.moodSuggestions?.offlineSongs.orEmpty().map { it.id }
+        },
+    )
 
     val chartsViewModel: ChartsViewModel = hiltViewModel()
     val chartsPage by chartsViewModel.chartsPage.collectAsStateWithLifecycle()
@@ -488,11 +497,16 @@ fun HomeScreen(
     val topPicksTitle = stringResource(R.string.top_picks_for_you)
     val newReleaseTitle = stringResource(R.string.new_release_albums)
     val trendingTitle = stringResource(R.string.trending)
+    val refreshHomeFeed: () -> Unit = {
+        viewModel.refresh()
+        chartsViewModel.loadCharts()
+        newReleaseViewModel.refresh()
+    }
 
     PullToRefreshBox(
         state = pullRefreshState,
         isRefreshing = isRefreshing,
-        onRefresh = { viewModel.refresh() },
+        onRefresh = refreshHomeFeed,
         indicator = {
             // Compose the animated indicator only while it is visible to avoid idle redraws.
             if (isRefreshing || pullRefreshState.distanceFraction > 0f) {
@@ -594,6 +608,11 @@ fun HomeScreen(
                             onSelected = viewModel::toggleChip,
                             scrollState = filterScrollState,
                             sideInset = sideInset,
+                            showMoodFilters = showMoodFilters,
+                            selectedPresetMood = homeState.activePresetMood,
+                            onPresetMoodSelected = { mood -> viewModel.selectPresetMood(mood) },
+                            isRefreshing = isRefreshing,
+                            onRefresh = refreshHomeFeed,
                             modifier = Modifier.animateItem(),
                         )
                     }
@@ -666,6 +685,16 @@ fun HomeScreen(
                     if (pendingChip != null) {
                         // The shimmer below stands in for the chip's feed until it arrives.
                     } else if (selectedChip != null) {
+                        moodPicksSection(
+                            deps = deps,
+                            moodState = homeState.moodSuggestions,
+                            isMoodRefreshing = homeState.isMoodRefreshing,
+                            mediaMetadata = mediaMetadataState,
+                            songMap = moodSongsMap,
+                            onSelectMood = viewModel::selectPresetMood,
+                            onRefreshMood = viewModel::refreshMoodMix,
+                            keyPrefix = "chip_mood_picks",
+                        )
                         chipFeedContent(deps, homePage)
                     } else {
                         figmaHomeContent(
@@ -688,6 +717,9 @@ fun HomeScreen(
                             randomizeJob = randomizeJob,
                             quickPicksSongMap = quickPicksSongMap,
                             forgottenFavoritesSongMap = forgottenFavoritesSongMap,
+                            moodSongsMap = moodSongsMap,
+                            onSelectMood = viewModel::selectPresetMood,
+                            onRefreshMood = viewModel::refreshMoodMix,
                             url = url,
                         )
                     }

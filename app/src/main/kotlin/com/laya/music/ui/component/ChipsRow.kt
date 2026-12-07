@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -83,6 +84,7 @@ fun <T> ChipsRow(
     scrollState: ScrollState = rememberScrollState(),
     /** Width of the floating side bar the chips may scroll under; the first chip still starts clear of it. */
     sideInset: Dp = 0.dp,
+    leadingContent: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val isDark = AppTheme.colorScheme.surface.luminance() <= 0.5f
     val ambientColor = LocalAmbientBackgroundColor.current.value
@@ -119,6 +121,13 @@ fun <T> ChipsRow(
             .padding(vertical = 8.dp),
     ) {
         Spacer(Modifier.width(LocalPageMetrics.current.gutter + sideInset))
+
+        if (leadingContent != null) {
+            leadingContent()
+            if (chips.isNotEmpty()) {
+                Spacer(Modifier.width(8.dp))
+            }
+        }
 
         chips.forEachIndexed { index, (value, label) ->
             val isSelected = currentValue == value

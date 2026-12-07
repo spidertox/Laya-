@@ -71,6 +71,7 @@ private data class HomeFeedRow(val id: String, val labelRes: Int)
 private val ArrangeableRows = listOf(
     HomeFeedRow("hero", R.string.home_section_hero),
     HomeFeedRow("keep_listening", R.string.keep_listening),
+    HomeFeedRow("mood_picks", R.string.home_section_mood_picks),
     HomeFeedRow("quick_picks", R.string.quick_picks),
     HomeFeedRow("speed_dial", R.string.speed_dial),
     HomeFeedRow("from_the_community", R.string.home_section_community),

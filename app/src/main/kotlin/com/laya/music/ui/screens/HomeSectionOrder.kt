@@ -12,6 +12,7 @@ import kotlin.random.Random
 private val DEFAULT_HOME_SECTION_ORDER = mapOf(
     HomeSection.Hero to 110,
     HomeSection.ListenAgain to 100,
+    HomeSection.MoodPicks to 95,
     HomeSection.QuickPicks to 90,
     HomeSection.SpeedDial to 80,
     HomeSection.FromTheCommunity to 70,
@@ -49,6 +50,8 @@ internal fun buildHomeSections(
     if (heroCardEnabled && quickPicks?.isNotEmpty() == true) list.add(HomeSection.Hero)
     // Speed Dial: pinned items (long-press menu > Pin), same compact shelf as Top Songs.
     if (homeState.speedDialItems.isNotEmpty()) list.add(HomeSection.SpeedDial)
+    val moodAvailable = homeState.moodSuggestions?.let { it.hasSongs || it.isRefreshing } == true || homeState.isMoodRefreshing
+    if (moodAvailable) list.add(HomeSection.MoodPicks)
     if (quickPicks?.isNotEmpty() == true) list.add(HomeSection.QuickPicks)
     if (communityPlaylists?.isNotEmpty() == true) list.add(HomeSection.FromTheCommunity)
     if (dailyDiscover?.isNotEmpty() == true) list.add(HomeSection.DailyDiscover)
@@ -116,6 +119,7 @@ private fun randomizedSectionWeight(section: HomeSection, seed: Long): Int {
         HomeSection.Hero -> 10_000
 
         HomeSection.SpeedDial,
+        HomeSection.MoodPicks,
         HomeSection.QuickPicks,
         HomeSection.DailyDiscover -> 500
 
@@ -129,6 +133,7 @@ private fun randomizedSectionWeight(section: HomeSection, seed: Long): Int {
 
     val modifier = when (section) {
         HomeSection.SpeedDial,
+        HomeSection.MoodPicks,
         HomeSection.QuickPicks,
         HomeSection.DailyDiscover -> sectionRandom.nextInt(-200, 400)
 

@@ -10,11 +10,15 @@ import androidx.compose.runtime.Immutable
 import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.music.innertube.SearchFilter
 import com.music.innertube.YouTube
 import com.music.innertube.models.AlbumItem
 import com.music.innertube.models.Artist
 import com.music.innertube.models.PlaylistItem
 import com.music.innertube.models.SongItem
+import com.laya.music.db.entities.SongAnalysisEntity
+import java.util.Calendar
+import java.util.EnumMap
 import kotlinx.coroutines.flow.combine
 import com.music.innertube.models.WatchEndpoint
 import com.music.innertube.models.BrowseEndpoint
@@ -114,6 +118,9 @@ data class HomeUiState(
     val accountName: String = "Guest",
     val accountImageUrl: String? = null,
     val showWrappedCard: Boolean = false,
+    val moodSuggestions: MoodSuggestionsState? = null,
+    val isMoodRefreshing: Boolean = false,
+    val activePresetMood: FeedMood? = null,
 )
 
 private data class HomeUiFeedA(
@@ -219,6 +226,12 @@ class HomeViewModel @Inject constructor(
     val pendingChip = MutableStateFlow<HomePage.Chip?>(null)
     val chipLoadFailures = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val previousHomePage = MutableStateFlow<HomePage?>(null)
+    val moodSuggestions = MutableStateFlow<MoodSuggestionsState?>(null)
+    val isMoodRefreshing = MutableStateFlow(false)
+    val activePresetMood = MutableStateFlow<FeedMood?>(null)
+    private val recentMoodSongIds = LinkedHashSet<String>()
+    private val moodQueryOffsets = EnumMap<FeedMood, Int>(FeedMood::class.java)
+    private var moodRefreshJob: Job? = null
 
     val allLocalItems = MutableStateFlow<List<LocalItem>>(emptyList())
     val allYtItems = MutableStateFlow<List<YTItem>>(emptyList())
@@ -375,7 +388,10 @@ class HomeViewModel @Inject constructor(
             },
             showWrappedCard,
         ) { flags, showWrappedCard -> flags to showWrappedCard },
-    ) { a, b, c, flagsPair ->
+        combine(moodSuggestions, isMoodRefreshing, activePresetMood) { suggestions, moodRefreshing, presetMood ->
+            Triple(suggestions, moodRefreshing, presetMood)
+        },
+    ) { a, b, c, flagsPair, moodTriple ->
         HomeUiState(
             quickPicks = a.quickPicks,
             forgottenFavorites = a.forgottenFavorites,
@@ -397,6 +413,9 @@ class HomeViewModel @Inject constructor(
             accountName = flagsPair.first.accountName,
             accountImageUrl = flagsPair.first.accountImageUrl,
             showWrappedCard = flagsPair.second,
+            moodSuggestions = moodTriple.first,
+            isMoodRefreshing = moodTriple.second,
+            activePresetMood = moodTriple.third,
         )
     }.stateIn(feedStateScope, SharingStarted.WhileSubscribed(5000), HomeUiState())
 
@@ -770,11 +789,14 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    private suspend fun load() {
+    private suspend fun load(includeMoodInit: Boolean = true) {
         isLoading.value = true
 
         kotlinx.coroutines.coroutineScope {
             launch { loadQuickPicks() }
+            if (includeMoodInit) {
+                launch(Dispatchers.IO) { fetchAndPublishMoodSuggestions(forceRotate = false) }
+            }
             loadLocalDataPhase()
             isLoading.value = false
 
@@ -857,6 +879,34 @@ class HomeViewModel @Inject constructor(
         chipPages[chip.cacheKey()] = System.currentTimeMillis() to page
     }
 
+    private suspend fun fetchChipPage(
+        chip: HomePage.Chip,
+        baseChips: List<HomePage.Chip>?,
+    ): HomePage? {
+        val browseId = chip.endpoint?.browseId ?: return null
+        val hideExplicit = context.dataStore.get(HideExplicitKey, false)
+        val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false) || context.dataStore.get(DataSaverEnabledKey, false)
+        val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
+        // A flaky request used to leave the chip looking untouched; try again before giving up.
+        var page: HomePage? = null
+        for (attempt in 0..2) {
+            page = YouTube.home(
+                params = chip.endpoint?.params,
+                browseId = browseId,
+            ).getOrNull()
+            if (page != null) break
+            kotlinx.coroutines.delay(400L * (attempt + 1))
+        }
+        if (page == null || page.sections.none { it.items.isNotEmpty() }) return null
+        return page.copy(
+            chips = baseChips,
+            sections = page.sections.mapNotNull { section ->
+                val items = filterHomeItems(section.items, hideExplicit, hideVideoSongs, hideYoutubeShorts)
+                if (items.isEmpty()) null else section.copy(items = items)
+            },
+        )
+    }
+
     fun toggleChip(chip: HomePage.Chip?) {
         if (chip != null && (chip.endpoint?.browseId.isNullOrBlank())) return
         chipJob?.cancel()
@@ -866,7 +916,15 @@ class HomeViewModel @Inject constructor(
             previousHomePage.value?.let { homePage.value = it }
             previousHomePage.value = null
             selectedChip.value = null
+            activePresetMood.value = null
+            moodSuggestions.value = moodSuggestions.value?.copy(selectedMoodLocked = false)
             return
+        }
+
+        val matchedMood = MoodSuggestionPolicy.matchMoodFromTitle(chip.title)
+        if (matchedMood != null) {
+            activePresetMood.value = matchedMood
+            launchMoodRefresh(mood = matchedMood, lockSelection = true, forceRotate = false)
         }
 
         if (previousHomePage.value == null) {
@@ -881,30 +939,11 @@ class HomeViewModel @Inject constructor(
 
         chipJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-                val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false) || context.dataStore.get(DataSaverEnabledKey, false)
-                val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
-                // A flaky request used to leave the chip looking untouched; try again before giving up.
-                var page: HomePage? = null
-                for (attempt in 0..2) {
-                    page = YouTube.home(
-                        params = chip.endpoint?.params,
-                        browseId = chip.endpoint?.browseId ?: return@launch,
-                    ).getOrNull()
-                    if (page != null) break
-                    kotlinx.coroutines.delay(400L * (attempt + 1))
-                }
-                if (page == null || page.sections.none { it.items.isNotEmpty() }) {
+                val filtered = fetchChipPage(chip, previousHomePage.value?.chips)
+                if (filtered == null) {
                     chipLoadFailures.tryEmit(Unit)
                     return@launch
                 }
-                val filtered = page.copy(
-                    chips = previousHomePage.value?.chips,
-                    sections = page.sections.mapNotNull { section ->
-                        val items = filterHomeItems(section.items, hideExplicit, hideVideoSongs, hideYoutubeShorts)
-                        if (items.isEmpty()) null else section.copy(items = items)
-                    },
-                )
                 cacheChipPage(chip, filtered)
                 homePage.value = filtered
                 selectedChip.value = chip
@@ -912,6 +951,194 @@ class HomeViewModel @Inject constructor(
                 if (pendingChip.value == chip) pendingChip.value = null
             }
         }
+    }
+
+    fun selectPresetMood(mood: FeedMood?) {
+        activePresetMood.value = mood
+        if (mood == null) {
+            launchMoodRefresh(mood = null, lockSelection = false, forceRotate = true)
+        } else {
+            launchMoodRefresh(mood = mood, lockSelection = true, forceRotate = false)
+        }
+    }
+
+    fun refreshMoodMix() {
+        launchMoodRefresh(forceRotate = true)
+    }
+
+    @Volatile private var moodRequestGeneration = 0L
+
+    private fun launchMoodRefresh(
+        mood: FeedMood? = null,
+        lockSelection: Boolean? = null,
+        forceRotate: Boolean = false,
+    ) {
+        moodRefreshJob?.cancel()
+        moodRefreshJob = viewModelScope.launch(Dispatchers.IO) {
+            fetchAndPublishMoodSuggestions(
+                requestedMood = mood,
+                lockSelection = lockSelection,
+                forceRotate = forceRotate,
+            )
+        }
+    }
+
+    private suspend fun fetchAndPublishMoodSuggestions(
+        requestedMood: FeedMood? = null,
+        lockSelection: Boolean? = null,
+        forceRotate: Boolean = false,
+    ) {
+        val myGeneration = ++moodRequestGeneration
+        isMoodRefreshing.value = true
+        try {
+            val current = moodSuggestions.value
+            val locked = lockSelection ?: current?.selectedMoodLocked ?: false
+            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            val targetMood = when {
+                requestedMood != null -> requestedMood
+                forceRotate -> MoodSuggestionPolicy.nextMoodOnRefresh(
+                    current = current?.activeMood,
+                    locked = locked,
+                    hourOfDay = hour,
+                )
+                else -> current?.activeMood ?: MoodSuggestionPolicy.defaultMoodForHour(hour)
+            }
+
+            // Show the chosen mood header right away while fresh tracks load.
+            if (current == null || current.activeMood != targetMood) {
+                moodSuggestions.value = MoodSuggestionsState(
+                    activeMood = targetMood,
+                    onlineSongs = current?.onlineSongs.orEmpty(),
+                    offlineSongs = current?.offlineSongs.orEmpty(),
+                    isRefreshing = true,
+                    selectedMoodLocked = locked,
+                )
+            } else {
+                moodSuggestions.value = current.copy(isRefreshing = true, selectedMoodLocked = locked)
+            }
+
+            val hideExplicit = context.dataStore.get(HideExplicitKey, false)
+            val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false) ||
+                context.dataStore.get(DataSaverEnabledKey, false)
+
+            val queryIndex = synchronized(moodQueryOffsets) {
+                val next = moodQueryOffsets[targetMood] ?: 0
+                moodQueryOffsets[targetMood] = next + 1
+                next
+            }
+            val query = MoodSuggestionPolicy.pickSearchQuery(targetMood, queryIndex)
+
+            val onlineCandidates = mutableListOf<SongItem>()
+            kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+                coroutineScope {
+                    val searchDeferred = async(Dispatchers.IO) {
+                        recommendationRequest {
+                            YouTube.search(query, SearchFilter.FILTER_SONG)
+                        }.getOrNull()?.items?.filterIsInstance<SongItem>().orEmpty()
+                    }
+                    val moodPlaylistDeferred = async(Dispatchers.IO) {
+                        fetchExploreMoodSongs(targetMood)
+                    }
+                    onlineCandidates += moodPlaylistDeferred.await()
+                    onlineCandidates += searchDeferred.await()
+                }
+            }
+
+            // Include any song items already present on the active YouTube mood chip page.
+            if (selectedChip.value != null && MoodSuggestionPolicy.matchMoodFromTitle(selectedChip.value?.title) == targetMood) {
+                onlineCandidates += homePage.value?.sections.orEmpty()
+                    .flatMap { it.items }
+                    .filterIsInstance<SongItem>()
+            }
+
+            val seenSnapshot = synchronized(recentMoodSongIds) { recentMoodSongIds.toSet() }
+            val pickedOnline = MoodSuggestionPolicy.selectFreshSongs(
+                candidates = onlineCandidates,
+                recentlyShownIds = seenSnapshot,
+                hideExplicit = hideExplicit,
+                hideVideoSongs = hideVideoSongs,
+                limit = 16,
+            )
+
+            val pickedOffline = if (pickedOnline.isEmpty()) {
+                val localPool = (
+                    database.quickPicks().first() +
+                        database.mostPlayedSongs(0L, 40).first() +
+                        database.forgottenFavorites().first()
+                    )
+                    .filterNot { it.song.isLocal }
+                    .distinctBy { it.id }
+                val analyses = if (localPool.isEmpty()) {
+                    emptyMap()
+                } else {
+                    database.songAnalyses(
+                        localPool.map { it.id },
+                        SongAnalysisEntity.CURRENT_ANALYSIS_VERSION,
+                    ).associateBy { it.id }
+                }
+                MoodSuggestionPolicy.rankLocalSongsForMood(
+                    songs = localPool,
+                    analyses = analyses,
+                    mood = targetMood,
+                    hideVideoSongs = hideVideoSongs,
+                    recentlyShownIds = seenSnapshot,
+                    limit = 16,
+                )
+            } else {
+                emptyList()
+            }
+
+            currentCoroutineContext().ensureActive()
+            if (moodRequestGeneration == myGeneration) {
+                synchronized(recentMoodSongIds) {
+                    val shown = if (pickedOnline.isNotEmpty()) {
+                        pickedOnline.map { it.id }
+                    } else {
+                        pickedOffline.map { it.id }
+                    }
+                    MoodSuggestionPolicy.recordShownIds(recentMoodSongIds, shown)
+                }
+                moodSuggestions.value = MoodSuggestionsState(
+                    activeMood = targetMood,
+                    onlineSongs = pickedOnline,
+                    offlineSongs = pickedOffline,
+                    isRefreshing = false,
+                    selectedMoodLocked = locked,
+                )
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            reportException(e)
+        } finally {
+            if (moodRequestGeneration == myGeneration) {
+                isMoodRefreshing.value = false
+                moodSuggestions.value = moodSuggestions.value?.copy(isRefreshing = false)
+            }
+        }
+    }
+
+    private suspend fun fetchExploreMoodSongs(mood: FeedMood): List<SongItem> {
+        val moodEntries = explorePage.value?.moodAndGenres
+            ?: YouTube.explore().getOrNull()?.also { explorePage.value = it }?.moodAndGenres
+            ?: return emptyList()
+        val matched = MoodSuggestionPolicy.findMatchingExploreMood(moodEntries, mood) ?: return emptyList()
+        val browseResult = recommendationRequest {
+            YouTube.browse(matched.endpoint.browseId, matched.endpoint.params)
+        }.getOrNull() ?: return emptyList()
+
+        val allItems = browseResult.items.flatMap { it.items }
+        val directSongs = allItems.filterIsInstance<SongItem>()
+        val pickedPlaylist = allItems.filterIsInstance<PlaylistItem>()
+            .shuffled()
+            .firstOrNull()
+        val playlistSongs = if (pickedPlaylist != null) {
+            recommendationRequest { YouTube.playlist(pickedPlaylist.id) }
+                .getOrNull()?.songs.orEmpty()
+        } else {
+            emptyList()
+        }
+        return playlistSongs + directSongs
     }
 
     private suspend fun loadAccountPlaylists() {
@@ -928,12 +1155,41 @@ class HomeViewModel @Inject constructor(
     fun refresh() {
         if (!isRefreshing.compareAndSet(expect = false, update = true)) return
         synchronized(chipPages) { chipPages.clear() }
+        val activeChip = selectedChip.value
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 // Refresh includes optional recommendations and account shelves. A
                 // stalled auxiliary request must not leave the pull indicator spinning
                 // forever after the main feed has already been refreshed.
-                kotlinx.coroutines.withTimeoutOrNull(30_000L) { load() }
+                kotlinx.coroutines.withTimeoutOrNull(30_000L) {
+                    coroutineScope {
+                        val requestedMood = activeChip?.let { MoodSuggestionPolicy.matchMoodFromTitle(it.title) }
+                            ?: activePresetMood.value
+                        launch(Dispatchers.IO) {
+                            fetchAndPublishMoodSuggestions(
+                                requestedMood = requestedMood,
+                                forceRotate = true,
+                            )
+                        }
+                        if (activeChip != null) {
+                            launch { loadQuickPicks() }
+                            loadLocalDataPhase()
+                            isLoading.value = false
+                            val refreshedChip = fetchChipPage(
+                                activeChip,
+                                previousHomePage.value?.chips ?: homePage.value?.chips,
+                            )
+                            if (refreshedChip != null) {
+                                cacheChipPage(activeChip, refreshedChip)
+                                homePage.value = refreshedChip
+                            } else {
+                                chipLoadFailures.tryEmit(Unit)
+                            }
+                        } else {
+                            load(includeMoodInit = false)
+                        }
+                    }
+                }
             } finally {
                 isLoading.value = false
                 isRefreshing.value = false

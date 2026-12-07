@@ -54,6 +54,14 @@ jobs:
         run: |
           ./gradlew assembleUniversalGmsDebug --no-configuration-cache --console=plain --warning-mode summary
 
+      - name: Run Mood & Home Unit Tests
+        env:
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
+        run: |
+          ./gradlew :app:testUniversalGmsDebugUnitTest --tests com.laya.music.viewmodels.MoodFeedSuggestionsTest --tests com.laya.music.ui.screens.HomeSectionOrderTest --tests com.laya.music.ui.component.SfNamesTest --no-configuration-cache --console=plain --warning-mode summary
+          grep -h "<testsuite" app/build/test-results/testUniversalGmsDebugUnitTest/TEST-*.xml || true
+
       - name: Upload Debug APK
         uses: actions/upload-artifact@v7
         with:

@@ -9,6 +9,7 @@ import com.laya.music.ui.component.sf
 import com.laya.music.ui.component.SymbolIcon
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -69,10 +70,13 @@ import com.laya.music.models.MediaMetadata
 import com.laya.music.models.SimilarRecommendation
 import com.laya.music.models.toMediaMetadata
 import com.laya.music.playback.queues.ListQueue
+import com.laya.music.ui.component.ChipsRow
 import com.laya.music.ui.component.HomeHeroCard
 import com.laya.music.ui.component.LocalAppMotionFrozen
 import com.laya.music.ui.component.NavigationTitle
 import com.laya.music.ui.component.SongListItem
+import com.laya.music.ui.component.shimmer.ListItemPlaceHolder
+import com.laya.music.ui.component.shimmer.ShimmerHost
 import com.laya.music.ui.ios.compat.Icon
 import com.laya.music.ui.ios.compat.Text
 import com.laya.music.ui.theme.AppPage
@@ -86,6 +90,8 @@ import com.laya.music.ui.utils.plusStart
 import com.laya.music.utils.listItemShape
 import com.laya.music.viewmodels.CommunityPlaylistItem
 import com.laya.music.viewmodels.DailyDiscoverItem
+import com.laya.music.viewmodels.FeedMood
+import com.laya.music.viewmodels.MoodSuggestionsState
 import com.music.innertube.YouTube
 import com.music.innertube.models.PlaylistItem
 import com.music.innertube.models.ArtistItem
@@ -109,6 +115,9 @@ internal fun LazyListScope.homeSectionsContent(
     randomizeJob: MutableState<Job?>,
     quickPicksSongMap: Map<String, Song>,
     forgottenFavoritesSongMap: Map<String, Song>,
+    moodSongsMap: Map<String, Song>,
+    onSelectMood: (FeedMood?) -> Unit,
+    onRefreshMood: () -> Unit,
     url: String?,
 ) {
     sections.forEach { section ->
@@ -119,6 +128,15 @@ internal fun LazyListScope.homeSectionsContent(
                 items = ui.speedDialItems,
                 isRandomizing = ui.isRandomizing,
                 randomizeJob = randomizeJob,
+            )
+            HomeSection.MoodPicks -> moodPicksSection(
+                deps = deps,
+                moodState = ui.moodSuggestions,
+                isMoodRefreshing = ui.isMoodRefreshing,
+                mediaMetadata = mediaMetadata,
+                songMap = moodSongsMap,
+                onSelectMood = onSelectMood,
+                onRefreshMood = onRefreshMood,
             )
             HomeSection.QuickPicks -> quickPicksSection(deps, ui.quickPicks, mediaMetadata, quickPicksSongMap)
             HomeSection.FromTheCommunity -> communityPlaylistsSection(deps, ui.communityPlaylists)
@@ -228,6 +246,93 @@ internal fun LazyListScope.speedDialSection(
             },
         )
         shelfList(key = "speed_dial_list", deps = deps, entries = entries)
+    }
+}
+
+internal fun LazyListScope.moodPicksSection(
+    deps: HomeSectionDeps,
+    moodState: MoodSuggestionsState?,
+    isMoodRefreshing: Boolean,
+    mediaMetadata: State<MediaMetadata?>,
+    songMap: Map<String, Song>,
+    onSelectMood: (FeedMood?) -> Unit,
+    onRefreshMood: () -> Unit,
+    keyPrefix: String = "mood_picks",
+) {
+    if (moodState == null && !isMoodRefreshing) return
+    val activeMood = moodState?.activeMood ?: return
+    val onlineSongs = moodState.onlineSongs
+    val offlineSongs = moodState.offlineSongs
+    val refreshing = isMoodRefreshing || moodState.isRefreshing
+    val hasSongs = onlineSongs.isNotEmpty() || offlineSongs.isNotEmpty()
+    if (!hasSongs && !refreshing) return
+
+    item(key = "${keyPrefix}_title", contentType = "section_title") {
+        val moodName = stringResource(activeMood.labelRes)
+        val queueTitle = "${stringResource(R.string.mood_picks)} • $moodName"
+        NavigationTitle(
+            label = stringResource(R.string.for_your_mood),
+            title = moodName,
+            modifier = Modifier.animateItem(),
+            onPlayAllClick = if (hasSongs) {
+                {
+                    val items = if (onlineSongs.isNotEmpty()) {
+                        onlineSongs.distinctBy { it.id }.map { it.toMediaMetadata().toMediaItem() }
+                    } else {
+                        offlineSongs.distinctBy { it.id }.map { (songMap[it.id] ?: it).toMediaItem() }
+                    }
+                    if (items.isNotEmpty()) {
+                        deps.playerConnection.playQueue(
+                            ListQueue(
+                                title = queueTitle,
+                                items = items,
+                            )
+                        )
+                    }
+                }
+            } else null,
+        )
+    }
+
+    item(key = "${keyPrefix}_selector", contentType = "mood_selector") {
+        val selectorScrollState = rememberScrollState()
+        ChipsRow(
+            chips = FeedMood.entries.map { it to stringResource(it.labelRes) },
+            currentValue = activeMood,
+            onValueUpdate = { picked -> onSelectMood(picked) },
+            scrollState = selectorScrollState,
+            sideInset = deps.sideInset,
+            modifier = Modifier.animateItem(),
+            leadingContent = {
+                MoodRefreshPill(
+                    label = stringResource(R.string.mood_refresh_mix),
+                    isRefreshing = refreshing,
+                    selected = refreshing,
+                    onClick = onRefreshMood,
+                )
+            },
+        )
+    }
+
+    if (refreshing && !hasSongs) {
+        item(key = "${keyPrefix}_shimmer", contentType = "shimmer") {
+            ShimmerHost(modifier = Modifier.animateItem()) {
+                repeat(4) { ListItemPlaceHolder() }
+            }
+        }
+    } else if (onlineSongs.isNotEmpty()) {
+        shelfList(
+            key = "${keyPrefix}_list",
+            deps = deps,
+            entries = onlineSongs.distinctBy { it.id }.map { it.toShelfEntry(deps) },
+        )
+    } else if (offlineSongs.isNotEmpty()) {
+        shelfList(
+            key = "${keyPrefix}_list",
+            deps = deps,
+            entries = offlineSongs.distinctBy { it.id }
+                .map { (songMap[it.id] ?: it).toShelfEntry(deps, mediaMetadata) },
+        )
     }
 }
 

@@ -1,6 +1,10 @@
 package com.laya.music.ui.screens
 
+import com.laya.music.viewmodels.FeedMood
 import com.laya.music.viewmodels.HomeUiState
+import com.laya.music.viewmodels.MoodSuggestionsState
+import com.music.innertube.models.Artist
+import com.music.innertube.models.SongItem
 import com.music.innertube.pages.HomePage
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -56,6 +60,26 @@ class HomeSectionOrderTest {
         ).filter { it == "home_page_section_0" || it == "home_page_section_1" }
 
         assertEquals(existingSectionOrder(2), existingSectionOrder(4))
+    }
+
+    @Test
+    fun `mood picks section appears when mood suggestions exist`() {
+        val state = homeState(1).copy(
+            moodSuggestions = MoodSuggestionsState(
+                activeMood = FeedMood.RELAX,
+                onlineSongs = listOf(
+                    SongItem(
+                        id = "song_1",
+                        title = "Chill Song",
+                        artists = listOf(Artist(name = "Artist", id = null)),
+                        thumbnail = "https://example.com/1.jpg",
+                    ),
+                ),
+            ),
+        )
+
+        val sections = sectionIds(buildHomeSections(state, false, false, "", "", 7L))
+        assertEquals(listOf("mood_picks", "home_page_section_0"), sections)
     }
 
     private fun homeState(sectionCount: Int) = HomeUiState(
